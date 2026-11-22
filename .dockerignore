@@ -1,8 +1,11 @@
 node_modules
-npm-debug.log
+npm-debug.log*
 README.md
 .next
 .git
 .env*
-!.env.production
+!.env.example
+docker-compose*.yml
 .DS_Store
+Thumbs.db
+fix_balances.ts

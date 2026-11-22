@@ -74,6 +74,7 @@ export const authOptions: NextAuthOptions = {
       return session
     }
   },
+  useSecureCookies: (process.env.NEXTAUTH_URL || "").startsWith("https://"),
   secret: process.env.NEXTAUTH_SECRET || "super-secret-key-for-development",
 }
 
