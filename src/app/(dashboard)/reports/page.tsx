@@ -5,8 +5,10 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { BarChart3, TrendingUp, TrendingDown, PieChart as PieChartIcon, ArrowRightLeft, Wallet, Calendar, FileText, RefreshCw } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { useSession } from 'next-auth/react'
 import { formatCurrency } from '@/lib/utils'
+import { MonthlyExpenseAccumulation } from '@/components/reports/MonthlyExpenseAccumulation'
 
 // Format tooltip values
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -35,11 +37,16 @@ export default function ReportsPage() {
     const [isLoading, setIsLoading] = useState(true)
     const [activeTab, setActiveTab] = useState<'expense' | 'income'>('expense')
     const [isRefreshing, setIsRefreshing] = useState(false)
+    const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+        const now = new Date()
+        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+    })
+    const [refreshCount, setRefreshCount] = useState(0)
 
     const fetchData = async () => {
         if (!user) return
         try {
-            const res = await fetch(`/api/reports/monthly-summary?userId=${user.id}`)
+            const res = await fetch(`/api/reports/monthly-summary?userId=${user.id}&month=${selectedMonth}-01`)
             if (res.ok) {
                 const json = await res.json()
                 setData(json)
@@ -59,10 +66,11 @@ export default function ReportsPage() {
             return () => clearTimeout(timer)
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [user])
+    }, [user, selectedMonth])
 
     const handleRefresh = async () => {
         setIsRefreshing(true)
+        setRefreshCount(c => c + 1)
         await fetchData()
         setIsRefreshing(false)
     }
@@ -93,17 +101,36 @@ export default function ReportsPage() {
                     <h1 className="text-3xl font-bold tracking-tight">Laporan Keuangan</h1>
                     <p className="text-muted-foreground mt-1">Analisis komprehensif arus kas dan pengeluaran Anda</p>
                 </div>
-                <Button 
-                    variant="outline" 
-                    size="sm" 
-                    onClick={handleRefresh}
-                    disabled={isRefreshing}
-                    className="gap-2"
-                >
-                    <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-                    Refresh Laporan
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-2 bg-background border rounded-md px-3 py-1.5 shadow-sm">
+                        <Calendar className="h-4 w-4 text-muted-foreground" />
+                        <Input
+                            type="month"
+                            value={selectedMonth}
+                            onChange={(e) => setSelectedMonth(e.target.value)}
+                            className="w-36 border-none shadow-none focus-visible:ring-0 p-0 h-auto text-sm"
+                        />
+                    </div>
+                    <Button 
+                        variant="outline" 
+                        size="sm" 
+                        onClick={handleRefresh}
+                        disabled={isRefreshing}
+                        className="gap-2"
+                    >
+                        <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+                        Refresh Laporan
+                    </Button>
+                </div>
             </div>
+
+            {/* Monthly Expense + Budget/Bills + Debt Accumulation Section */}
+            <MonthlyExpenseAccumulation
+                mode="full"
+                month={selectedMonth}
+                onMonthChange={setSelectedMonth}
+                refreshKey={refreshCount}
+            />
 
             {/* Summary Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

@@ -3,12 +3,15 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { walletSchema } from '@/lib/validation'
+import { getMonthKey, processDueSalariesForUser } from '@/lib/salary-service'
 
 export async function GET(request: Request) {
-        try {
+    try {
         const session = await getServerSession(authOptions)
         if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
         const userId = session.user.id
+
+        const newlyCreditedSalaries = await processDueSalariesForUser(userId)
 
         const { searchParams: _sp } = new URL(request.url)
         const wallets = await prisma.wallet.findMany({
@@ -43,7 +46,7 @@ export async function GET(request: Request) {
             }
         })
 
-        return NextResponse.json({ wallets: processedWallets })
+        return NextResponse.json({ wallets: processedWallets, newlyCreditedSalaries })
     } catch (error) {
         console.error('Error fetching wallets:', error)
         return NextResponse.json(
@@ -54,7 +57,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-        try {
+    try {
         const session = await getServerSession(authOptions)
         if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
         const userId = session.user.id
@@ -69,7 +72,26 @@ export async function POST(request: Request) {
             )
         }
 
-        const { name, type, balance, purpose } = validation.data as { name: string; type: string; balance?: number; purpose?: string }
+        const {
+            name,
+            type,
+            balance,
+            purpose,
+            salaryEnabled,
+            salaryAmount,
+            salaryDay,
+            salaryAutoCredit,
+            salaryDescription,
+            markCurrentMonthCredited,
+        } = validation.data
+
+        if (salaryEnabled && (!salaryAmount || salaryAmount <= 0 || !salaryDay || salaryDay < 1 || salaryDay > 31)) {
+            return NextResponse.json(
+                { error: 'Nominal gaji (> 0) dan tanggal gajian (1-31) wajib diisi saat pemasukan gajian aktif' },
+                { status: 400 }
+            )
+        }
+
         const initialBalance = balance || 0
         const wallet = await prisma.wallet.create({
             data: {
@@ -78,6 +100,13 @@ export async function POST(request: Request) {
                 type,
                 balance: initialBalance,
                 purpose: purpose || 'operasional',
+                salaryEnabled: Boolean(salaryEnabled),
+                salaryAmount: salaryEnabled ? salaryAmount ?? null : null,
+                salaryDay: salaryEnabled ? salaryDay ?? null : null,
+                salaryAutoCredit: salaryAutoCredit ?? true,
+                salaryDescription: salaryEnabled ? (salaryDescription?.trim() || null) : null,
+                lastSalaryCreditedMonth:
+                    salaryEnabled && markCurrentMonthCredited ? getMonthKey(new Date()) : null,
             },
         })
 

@@ -58,7 +58,31 @@ export const walletSchema = z.object({
     type: z.enum(['bank', 'ewallet', 'cash']),
     balance: z.number().default(0),
     purpose: z.string().optional().default('operasional'),
+    salaryEnabled: z.boolean().optional().default(false),
+    salaryAmount: z.number().min(0).nullable().optional(),
+    salaryDay: z.number().int().min(1).max(31).nullable().optional(),
+    salaryAutoCredit: z.boolean().optional().default(true),
+    salaryDescription: z.string().max(120).nullable().optional(),
+    markCurrentMonthCredited: z.boolean().optional(),
 })
+
+export const walletSalarySchema = z.object({
+    salaryEnabled: z.boolean(),
+    salaryAmount: z.number().min(0).nullable().optional(),
+    salaryDay: z.number().int().min(1).max(31).nullable().optional(),
+    salaryAutoCredit: z.boolean().optional().default(true),
+    salaryDescription: z.string().max(120).nullable().optional(),
+    markCurrentMonthCredited: z.boolean().optional(),
+}).refine(
+    (data) =>
+        !data.salaryEnabled ||
+        (typeof data.salaryAmount === 'number' &&
+            data.salaryAmount > 0 &&
+            typeof data.salaryDay === 'number' &&
+            data.salaryDay >= 1 &&
+            data.salaryDay <= 31),
+    { message: 'Nominal gaji (> 0) dan tanggal gajian (1-31) wajib diisi saat pemasukan gajian aktif' }
+)
 
 export type LoginInput = z.infer<typeof loginSchema>
 export type RegisterInput = z.infer<typeof registerSchema>
@@ -67,3 +91,4 @@ export type BudgetInput = z.infer<typeof budgetSchema>
 export type GoalInput = z.infer<typeof goalSchema>
 export type InvestmentInput = z.infer<typeof investmentSchema>
 export type WalletInput = z.infer<typeof walletSchema>
+export type WalletSalaryInput = z.infer<typeof walletSalarySchema>

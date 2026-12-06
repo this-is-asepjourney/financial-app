@@ -11,11 +11,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
     Wallet as WalletIcon, CreditCard, Banknote, Plus, Trash2, Edit2, ArrowRightLeft,
     Shield, PiggyBank, TrendingUp, RefreshCw, Building2, Briefcase, Info, History, ArrowDownRight, ArrowUpRight,
+    CalendarClock, CheckCircle2, Clock, Sparkles,
 } from 'lucide-react'
 import { formatCurrency } from '@/lib/utils'
 import { cn } from '@/lib/utils'
 import { useSession } from 'next-auth/react'
 import { useToast } from '@/components/ui/use-toast'
+import Link from 'next/link'
 
 
 interface Transaction {
@@ -38,6 +40,23 @@ interface Wallet {
     purpose: 'darurat' | 'tabungan' | 'operasional' | 'investasi' | 'bisnis'
     balance: number
     projectedBalance?: number
+    salaryEnabled?: boolean
+    salaryAmount?: number | null
+    salaryDay?: number | null
+    salaryAutoCredit?: boolean
+    salaryDescription?: string | null
+    lastSalaryCreditedMonth?: string | null
+}
+
+interface AccumulationSummary {
+    totalActualExpenses: number
+    totalBudgetAmount: number
+    totalBudgetRemaining: number
+    totalMonthlyDebtObligation: number
+    totalUnpaidMonthlyDebt: number
+    remainingObligations: number
+    projectedMonthlyTotal: number
+    scheduledSalaryIncome: number
 }
 
 // ─── Config: Purpose ────────────────────────────────────────────────────────
@@ -106,7 +125,28 @@ const TYPE_CONFIG = {
     cash: { label: 'Uang Tunai', icon: Banknote },
 }
 
-const EMPTY_FORM = { name: '', type: 'bank', purpose: 'operasional', balance: 0 }
+const EMPTY_FORM = {
+    name: '',
+    type: 'bank',
+    purpose: 'operasional',
+    balance: 0,
+    salaryEnabled: false,
+    salaryAmount: 0,
+    salaryDay: 25,
+    salaryAutoCredit: true,
+    salaryDescription: '',
+    markCurrentMonthCredited: true,
+}
+
+const getCurrentMonthKey = () => {
+    const now = new Date()
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+}
+
+const getTodayDateInput = () => {
+    const now = new Date()
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
 const PURPOSE_ORDER: Array<keyof typeof PURPOSE_CONFIG> = ['darurat', 'tabungan', 'operasional', 'investasi', 'bisnis']
 
 export default function WalletsPage() {
@@ -129,6 +169,31 @@ export default function WalletsPage() {
     const [reportWalletId, setReportWalletId] = useState<string>('all')
     const [reportTransactions, setReportTransactions] = useState<Transaction[]>([])
     const [isLoadingReport, setIsLoadingReport] = useState(false)
+    const [accumulationSummary, setAccumulationSummary] = useState<AccumulationSummary | null>(null)
+
+    // Salary Settings Modal state
+    const [isSalaryDialogOpen, setIsSalaryDialogOpen] = useState(false)
+    const [salaryTargetWalletId, setSalaryTargetWalletId] = useState<string>('')
+    const [salaryForm, setSalaryForm] = useState({
+        salaryEnabled: true,
+        salaryAmount: 0,
+        salaryDay: 25,
+        salaryAutoCredit: true,
+        salaryDescription: '',
+        markCurrentMonthCredited: true,
+    })
+    const [isSavingSalary, setIsSavingSalary] = useState(false)
+
+    // Manual Credit Salary Modal state
+    const [creditWallet, setCreditWallet] = useState<Wallet | null>(null)
+    const [creditForm, setCreditForm] = useState({
+        amount: 0,
+        date: getTodayDateInput(),
+        description: '',
+        force: false,
+    })
+    const [creditAlreadyDoneWarning, setCreditAlreadyDoneWarning] = useState(false)
+    const [isCreditingSalary, setIsCreditingSalary] = useState(false)
 
     const fetchReportTransactions = useCallback(async (walletId: string) => {
         setIsLoadingReport(true)
@@ -160,17 +225,33 @@ export default function WalletsPage() {
     const fetchWallets = useCallback(async () => {
         if (!user) return
         try {
-            const [wRes, hRes] = await Promise.all([
-                fetch(`/api/wallets?userId=${user.id}`),
+            const [wRes, hRes, accRes] = await Promise.all([
+                fetch(`/api/wallets?userId=${user.id}`, { cache: 'no-store' }),
                 fetch(`/api/financial-health?userId=${user.id}`),
+                fetch(`/api/reports/expense-accumulation`, { cache: 'no-store' }),
             ])
             if (wRes.ok) {
                 const data = await wRes.json()
                 setWallets(data.wallets || [])
+                const newlyCredited = data.newlyCreditedSalaries || []
+                if (newlyCredited.length > 0) {
+                    const summaryText = newlyCredited
+                        .map((item: { walletName: string; amount: number }) => `${item.walletName} (${formatCurrency(item.amount)})`)
+                        .join(', ')
+                    toast({
+                        title: 'Pemasukan Gajian Otomatis Tercatat',
+                        description: `Gajian masuk ke: ${summaryText}`,
+                    })
+                    fetchReportTransactions(reportWalletId)
+                }
             }
             if (hRes.ok) {
                 const hData = await hRes.json()
                 setAvgExpenses(hData.financialData?.avgMonthlyExpenses || hData.financialData?.monthlyExpenses || 0)
+            }
+            if (accRes.ok) {
+                const accData = await accRes.json()
+                setAccumulationSummary(accData.summary || null)
             }
         } catch (error) {
             console.error('Failed to fetch wallets:', error)
@@ -178,7 +259,7 @@ export default function WalletsPage() {
             setIsLoading(false)
             setIsRefreshing(false)
         }
-    }, [user])
+    }, [user, toast, fetchReportTransactions, reportWalletId])
 
     useEffect(() => {
         const timer = setTimeout(() => fetchWallets(), 0)
@@ -211,29 +292,226 @@ export default function WalletsPage() {
     }
 
     const openEditDialog = (wallet: Wallet) => {
+        const currentMonth = getCurrentMonthKey()
         setEditingWallet(wallet)
-        setFormData({ name: wallet.name, type: wallet.type, purpose: wallet.purpose, balance: wallet.balance })
+        setFormData({
+            name: wallet.name,
+            type: wallet.type,
+            purpose: wallet.purpose,
+            balance: wallet.balance,
+            salaryEnabled: Boolean(wallet.salaryEnabled),
+            salaryAmount: wallet.salaryAmount || 0,
+            salaryDay: wallet.salaryDay || 25,
+            salaryAutoCredit: wallet.salaryAutoCredit ?? true,
+            salaryDescription: wallet.salaryDescription || '',
+            markCurrentMonthCredited: wallet.lastSalaryCreditedMonth === currentMonth ? true : true,
+        })
         setIsDialogOpen(true)
+    }
+
+    const syncSalaryFormFromWallet = (wallet: Wallet) => {
+        setSalaryForm({
+            salaryEnabled: wallet.salaryEnabled ?? true,
+            salaryAmount: wallet.salaryAmount || 0,
+            salaryDay: wallet.salaryDay || 25,
+            salaryAutoCredit: wallet.salaryAutoCredit ?? true,
+            salaryDescription: wallet.salaryDescription || '',
+            markCurrentMonthCredited: true,
+        })
+    }
+
+    const openSalaryDialog = (wallet?: Wallet) => {
+        const target = wallet || wallets.find(w => w.salaryEnabled) || wallets[0]
+        if (!target) {
+            toast({ variant: 'destructive', title: 'Belum Ada Dompet', description: 'Buat dompet terlebih dahulu sebelum mengatur gajian.' })
+            return
+        }
+        setSalaryTargetWalletId(target.id)
+        syncSalaryFormFromWallet(target)
+        setIsSalaryDialogOpen(true)
+    }
+
+    const handleSalaryWalletChange = (walletId: string) => {
+        setSalaryTargetWalletId(walletId)
+        const target = wallets.find(w => w.id === walletId)
+        if (target) {
+            syncSalaryFormFromWallet(target)
+        }
+    }
+
+    const handleSaveSalary = async (e: React.FormEvent) => {
+        e.preventDefault()
+        if (!salaryTargetWalletId) return
+
+        if (salaryForm.salaryEnabled && (salaryForm.salaryAmount <= 0 || salaryForm.salaryDay < 1 || salaryForm.salaryDay > 31)) {
+            toast({
+                variant: 'destructive',
+                title: 'Validasi Gagal',
+                description: 'Nominal gaji harus lebih dari 0 dan tanggal gajian antara 1 sampai 31.',
+            })
+            return
+        }
+
+        const todayDate = new Date().getDate()
+        const targetWallet = wallets.find(w => w.id === salaryTargetWalletId)
+        const alreadyCredited = targetWallet?.lastSalaryCreditedMonth === getCurrentMonthKey()
+        const shouldMarkCredited =
+            salaryForm.salaryEnabled &&
+            !alreadyCredited &&
+            salaryForm.salaryDay <= todayDate &&
+            salaryForm.markCurrentMonthCredited
+
+        setIsSavingSalary(true)
+        try {
+            const res = await fetch(`/api/wallets/${salaryTargetWalletId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    salaryEnabled: salaryForm.salaryEnabled,
+                    salaryAmount: salaryForm.salaryEnabled ? salaryForm.salaryAmount : null,
+                    salaryDay: salaryForm.salaryEnabled ? salaryForm.salaryDay : null,
+                    salaryAutoCredit: salaryForm.salaryAutoCredit,
+                    salaryDescription: salaryForm.salaryEnabled ? (salaryForm.salaryDescription || null) : null,
+                    markCurrentMonthCredited: shouldMarkCredited,
+                }),
+            })
+            const data = await res.json()
+            if (!res.ok) throw new Error(data.error || 'Gagal menyimpan pengaturan gajian')
+
+            toast({
+                title: 'Berhasil',
+                description: salaryForm.salaryEnabled
+                    ? 'Pengaturan pemasukan gajian dompet berhasil disimpan'
+                    : 'Pemasukan gajian dompet dinonaktifkan',
+            })
+            setIsSalaryDialogOpen(false)
+            fetchWallets()
+        } catch (error) {
+            toast({
+                variant: 'destructive',
+                title: 'Error',
+                description: error instanceof Error ? error.message : 'Gagal menyimpan pengaturan gajian',
+            })
+        } finally {
+            setIsSavingSalary(false)
+        }
+    }
+
+    const openCreditSalaryDialog = (wallet: Wallet) => {
+        const currentMonth = getCurrentMonthKey()
+        const alreadyCredited = wallet.lastSalaryCreditedMonth === currentMonth
+        setCreditWallet(wallet)
+        setCreditAlreadyDoneWarning(alreadyCredited)
+        setCreditForm({
+            amount: wallet.salaryAmount || 0,
+            date: getTodayDateInput(),
+            description: wallet.salaryDescription || `Gaji Bulanan - ${wallet.name}`,
+            force: false,
+        })
+    }
+
+    const handleCreditSalarySubmit = async (e: React.FormEvent) => {
+        e.preventDefault()
+        if (!creditWallet) return
+        if (creditForm.amount <= 0) {
+            toast({ variant: 'destructive', title: 'Error', description: 'Nominal gajian harus lebih dari 0' })
+            return
+        }
+        setIsCreditingSalary(true)
+        try {
+            const res = await fetch(`/api/wallets/${creditWallet.id}/credit-salary`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    amount: creditForm.amount,
+                    date: new Date(`${creditForm.date}T09:00:00`).toISOString(),
+                    description: creditForm.description,
+                    force: creditForm.force,
+                }),
+            })
+            const data = await res.json()
+            if (res.status === 409) {
+                setCreditAlreadyDoneWarning(true)
+                toast({
+                    variant: 'destructive',
+                    title: 'Sudah Dicatat Bulan Ini',
+                    description: 'Centang opsi "Tetap catat sebagai pemasukan tambahan" jika ingin mencatat lagi.',
+                })
+                return
+            }
+            if (!res.ok) throw new Error(data.error || 'Gagal mencatat gajian')
+
+            toast({
+                title: 'Gajian Tercatat!',
+                description: `${formatCurrency(creditForm.amount)} berhasil ditambahkan ke ${creditWallet.name}.`,
+            })
+            setCreditWallet(null)
+            fetchWallets()
+            fetchReportTransactions(reportWalletId)
+        } catch (error) {
+            toast({
+                variant: 'destructive',
+                title: 'Error',
+                description: error instanceof Error ? error.message : 'Gagal mencatat gajian',
+            })
+        } finally {
+            setIsCreditingSalary(false)
+        }
     }
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault()
         if (!user) return
+        if (formData.salaryEnabled && (formData.salaryAmount <= 0 || formData.salaryDay < 1 || formData.salaryDay > 31)) {
+            toast({
+                variant: 'destructive',
+                title: 'Validasi Gagal',
+                description: 'Nominal gaji harus > 0 dan tanggal gajian 1-31.',
+            })
+            return
+        }
+        const todayDate = new Date().getDate()
+        const alreadyCredited = editingWallet?.lastSalaryCreditedMonth === getCurrentMonthKey()
+        const shouldMarkCredited =
+            formData.salaryEnabled &&
+            !alreadyCredited &&
+            formData.salaryDay <= todayDate &&
+            formData.markCurrentMonthCredited
+
         try {
             const url = editingWallet ? `/api/wallets/${editingWallet.id}` : '/api/wallets'
             const method = editingWallet ? 'PUT' : 'POST'
             const res = await fetch(url, {
                 method,
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ...formData, userId: user.id }),
+                body: JSON.stringify({
+                    name: formData.name,
+                    type: formData.type,
+                    purpose: formData.purpose,
+                    balance: formData.balance,
+                    salaryEnabled: formData.salaryEnabled,
+                    salaryAmount: formData.salaryEnabled ? formData.salaryAmount : null,
+                    salaryDay: formData.salaryEnabled ? formData.salaryDay : null,
+                    salaryAutoCredit: formData.salaryAutoCredit,
+                    salaryDescription: formData.salaryEnabled ? (formData.salaryDescription || null) : null,
+                    markCurrentMonthCredited: shouldMarkCredited,
+                    userId: user.id,
+                }),
             })
-            if (!res.ok) throw new Error()
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}))
+                throw new Error(err.error || 'Gagal menyimpan dompet')
+            }
             toast({ title: 'Berhasil', description: editingWallet ? 'Dompet diperbarui' : 'Dompet ditambahkan' })
             setIsDialogOpen(false)
             setEditingWallet(null)
             fetchWallets()
-        } catch {
-            toast({ variant: 'destructive', title: 'Error', description: 'Gagal menyimpan dompet' })
+        } catch (error) {
+            toast({
+                variant: 'destructive',
+                title: 'Error',
+                description: error instanceof Error ? error.message : 'Gagal menyimpan dompet',
+            })
         }
     }
 
@@ -296,6 +574,15 @@ export default function WalletsPage() {
     const tabunganBalance = wallets.filter(w => w.purpose === 'tabungan').reduce((s, w) => s + w.balance, 0)
     const operasionalBalance = wallets.filter(w => w.purpose === 'operasional').reduce((s, w) => s + w.balance, 0)
 
+    const currentMonthKey = getCurrentMonthKey()
+    const todayDate = new Date().getDate()
+    const salaryWallets = wallets.filter(w => w.salaryEnabled && (w.salaryAmount || 0) > 0)
+    const totalScheduledSalary = salaryWallets.reduce((s, w) => s + (w.salaryAmount || 0), 0)
+    const monthlyObligationTotal = accumulationSummary
+        ? accumulationSummary.projectedMonthlyTotal
+        : 0
+    const estimatedSalaryRemaining = totalScheduledSalary - monthlyObligationTotal
+
     const emergencyTarget3 = avgExpenses * 3
     const emergencyTarget6 = avgExpenses * 6
     const emergencyPct = emergencyTarget6 > 0 ? Math.min((emergencyFundBalance / emergencyTarget6) * 100, 100) : 0
@@ -322,6 +609,14 @@ export default function WalletsPage() {
                     </Button>
                     <Button variant="outline" onClick={() => setIsTransferDialogOpen(true)} className="gap-2">
                         <ArrowRightLeft className="h-4 w-4" /> Transfer Dana
+                    </Button>
+                    <Button
+                        variant="outline"
+                        onClick={() => openSalaryDialog()}
+                        disabled={wallets.length === 0}
+                        className="gap-2 border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-950/30"
+                    >
+                        <CalendarClock className="h-4 w-4" /> Atur Gajian
                     </Button>
                     <Button onClick={openAddDialog} className="gap-2 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 shadow-md">
                         <Plus className="h-4 w-4" /> Tambah Dompet
@@ -378,6 +673,159 @@ export default function WalletsPage() {
                     </CardContent>
                 </Card>
             </div>
+
+            {/* Pengaturan Pemasukan Gajian Summary Card */}
+            <Card className="border-emerald-200/70 dark:border-emerald-900/50 bg-gradient-to-br from-emerald-50/50 via-background to-teal-50/30 dark:from-emerald-950/20 dark:via-background dark:to-teal-950/10 shadow-sm">
+                <CardHeader className="pb-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                            <CardTitle className="text-base sm:text-lg flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
+                                <div className="p-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-900/50">
+                                    <CalendarClock className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                                </div>
+                                Pengaturan Pemasukan Gajian
+                            </CardTitle>
+                            <CardDescription className="text-xs mt-1">
+                                Atur jadwal dan nominal gaji yang langsung masuk ke dompet pilihan Anda setiap bulan.
+                            </CardDescription>
+                        </div>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openSalaryDialog()}
+                            disabled={wallets.length === 0}
+                            className="gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 self-start sm:self-auto"
+                        >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            {salaryWallets.length > 0 ? 'Kelola Gajian' : 'Atur Pemasukan Gajian'}
+                        </Button>
+                    </div>
+                </CardHeader>
+                <CardContent>
+                    {salaryWallets.length === 0 ? (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border border-dashed border-emerald-300/70 dark:border-emerald-800/60 bg-white/60 dark:bg-slate-900/30">
+                            <div className="text-sm text-muted-foreground">
+                                {wallets.length === 0
+                                    ? 'Tambahkan dompet terlebih dahulu untuk mengaktifkan pemasukan gajian otomatis.'
+                                    : 'Belum ada dompet yang diatur untuk menerima pemasukan gajian rutin.'}
+                            </div>
+                            <Button
+                                size="sm"
+                                onClick={() => openSalaryDialog()}
+                                disabled={wallets.length === 0}
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white shrink-0"
+                            >
+                                Aktifkan Sekarang
+                            </Button>
+                        </div>
+                    ) : (
+                        <div className="space-y-4">
+                            {/* Summary strip: Gajian vs Kewajiban Bulanan */}
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl border bg-white/80 dark:bg-slate-900/50">
+                                <div>
+                                    <p className="text-xs text-muted-foreground">Total Gajian Terjadwal / Bln</p>
+                                    <p className="text-lg font-bold text-emerald-600 dark:text-emerald-400">
+                                        {formatCurrency(totalScheduledSalary)}
+                                    </p>
+                                    <p className="text-[11px] text-muted-foreground">{salaryWallets.length} dompet penerima gaji</p>
+                                </div>
+                                <div>
+                                    <p className="text-xs text-muted-foreground">Akumulasi Beban Bulan Ini</p>
+                                    <p className="text-lg font-bold text-rose-600 dark:text-rose-400">
+                                        {formatCurrency(monthlyObligationTotal)}
+                                    </p>
+                                    <p className="text-[11px] text-muted-foreground">
+                                        Aktual + Sisa Budget/Tagihan + Cicilan Utang{' '}
+                                        <Link href="/reports#akumulasi" className="text-indigo-600 hover:underline font-medium">
+                                            (Rincian)
+                                        </Link>
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-xs text-muted-foreground">Estimasi Sisa Gaji</p>
+                                    <p className={cn('text-lg font-bold', estimatedSalaryRemaining >= 0 ? 'text-blue-600 dark:text-blue-400' : 'text-rose-600')}>
+                                        {formatCurrency(estimatedSalaryRemaining)}
+                                    </p>
+                                    <p className="text-[11px] text-muted-foreground">
+                                        {estimatedSalaryRemaining >= 0 ? 'Gaji cukup menutup proyeksi beban' : 'Proyeksi beban melebihi gaji terjadwal'}
+                                    </p>
+                                </div>
+                            </div>
+
+                            {/* Per-wallet salary rows */}
+                            <div className="divide-y rounded-xl border bg-white/80 dark:bg-slate-900/50">
+                                {salaryWallets.map((w) => {
+                                    const isCreditedThisMonth = w.lastSalaryCreditedMonth === currentMonthKey
+                                    const paydayPassed = (w.salaryDay || 1) <= todayDate
+                                    return (
+                                        <div key={w.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5">
+                                            <div className="flex items-start sm:items-center gap-3">
+                                                <div className="w-9 h-9 rounded-lg bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center text-emerald-600 shrink-0">
+                                                    <Banknote className="h-4.5 w-4.5" />
+                                                </div>
+                                                <div>
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <span className="font-semibold text-sm">{w.name}</span>
+                                                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-medium">
+                                                            Tanggal {w.salaryDay}
+                                                        </span>
+                                                        <span className={cn(
+                                                            'text-[10px] px-2 py-0.5 rounded-full font-medium',
+                                                            w.salaryAutoCredit !== false
+                                                                ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300'
+                                                                : 'bg-amber-100 text-amber-700'
+                                                        )}>
+                                                            {w.salaryAutoCredit !== false ? 'Otomatis' : 'Manual'}
+                                                        </span>
+                                                        {isCreditedThisMonth ? (
+                                                            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-medium">
+                                                                <CheckCircle2 className="h-3 w-3" /> Sudah Masuk Bulan Ini
+                                                            </span>
+                                                        ) : paydayPassed ? (
+                                                            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-medium">
+                                                                <Clock className="h-3 w-3" /> Siap Dicatat
+                                                            </span>
+                                                        ) : (
+                                                            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium">
+                                                                <Clock className="h-3 w-3" /> Menunggu Tgl {w.salaryDay}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {w.salaryDescription && (
+                                                        <p className="text-xs text-muted-foreground mt-0.5">{w.salaryDescription}</p>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            <div className="flex items-center justify-between sm:justify-end gap-2">
+                                                <span className="font-bold text-sm text-emerald-600 dark:text-emerald-400 mr-2">
+                                                    +{formatCurrency(w.salaryAmount || 0)}
+                                                </span>
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-8 text-xs gap-1 border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                                                    onClick={() => openCreditSalaryDialog(w)}
+                                                >
+                                                    <Plus className="h-3.5 w-3.5" /> Catat Gajian
+                                                </Button>
+                                                <Button
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    className="h-8 text-xs"
+                                                    onClick={() => openSalaryDialog(w)}
+                                                >
+                                                    Atur
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    )
+                                })}
+                            </div>
+                        </div>
+                    )}
+                </CardContent>
+            </Card>
 
             {/* Dana Darurat Progress */}
             {avgExpenses > 0 && (
@@ -496,7 +944,14 @@ export default function WalletsPage() {
                                                                 </div>
                                                             </div>
                                                             <div className="flex gap-1 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity">
-                                                                
+                                                                <Button
+                                                                    variant="ghost" size="icon"
+                                                                    className="h-7 w-7 hover:bg-emerald-100 text-emerald-600"
+                                                                    onClick={() => openSalaryDialog(wallet)}
+                                                                    title="Pengaturan Gajian"
+                                                                >
+                                                                    <CalendarClock className="h-3.5 w-3.5" />
+                                                                </Button>
                                                                 <Button
                                                                     variant="ghost" size="icon"
                                                                     className="h-7 w-7 hover:bg-blue-100 text-blue-500"
@@ -528,6 +983,26 @@ export default function WalletsPage() {
                                                         <p className="text-xs text-muted-foreground mt-2 capitalize">
                                                             {TYPE_CONFIG[wallet.type]?.label || wallet.type}
                                                         </p>
+                                                        {wallet.salaryEnabled && (wallet.salaryAmount || 0) > 0 && (
+                                                            <div className="mt-2.5 pt-2.5 border-t border-dashed flex items-center justify-between gap-2 text-[11px]">
+                                                                <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                                                                    <CalendarClock className="h-3 w-3" />
+                                                                    Gajian Tgl {wallet.salaryDay} · {formatCurrency(wallet.salaryAmount || 0)}
+                                                                </span>
+                                                                <span className={cn(
+                                                                    'px-1.5 py-0.5 rounded font-medium',
+                                                                    wallet.lastSalaryCreditedMonth === currentMonthKey
+                                                                        ? 'bg-emerald-100 text-emerald-700'
+                                                                        : 'bg-slate-100 text-slate-600'
+                                                                )}>
+                                                                    {wallet.lastSalaryCreditedMonth === currentMonthKey
+                                                                        ? '✓ Bulan ini'
+                                                                        : wallet.salaryAutoCredit !== false
+                                                                            ? 'Auto'
+                                                                            : 'Manual'}
+                                                                </span>
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </CardContent>
                                             </Card>
@@ -726,6 +1201,80 @@ export default function WalletsPage() {
                                     : "Saldo awal (akan otomatis berubah sesuai transaksi)."}
                             </p>
                         </div>
+
+                        {/* Optional Salary Config inside Add/Edit Wallet Dialog */}
+                        <div className="rounded-lg border p-3 space-y-3 bg-emerald-50/40 dark:bg-emerald-950/10 border-emerald-200/70 dark:border-emerald-900/40">
+                            <label className="flex items-center gap-2.5 cursor-pointer text-sm font-medium text-emerald-800 dark:text-emerald-300">
+                                <input
+                                    type="checkbox"
+                                    checked={formData.salaryEnabled}
+                                    onChange={e => setFormData({ ...formData, salaryEnabled: e.target.checked })}
+                                    className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+                                />
+                                <span>Aktifkan Pemasukan Gajian di Dompet Ini</span>
+                            </label>
+
+                            {formData.salaryEnabled && (
+                                <div className="space-y-3 pt-1">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div className="space-y-1">
+                                            <Label className="text-xs">Nominal Gaji (Rp)</Label>
+                                            <div className="relative">
+                                                <span className="absolute left-3 top-2 text-muted-foreground font-medium text-xs">Rp</span>
+                                                <Input
+                                                    className="pl-8 h-9 text-sm"
+                                                    value={formData.salaryAmount ? formatAmount(formData.salaryAmount) : ''}
+                                                    onChange={e => setFormData({ ...formData, salaryAmount: parseAmount(e.target.value) })}
+                                                    placeholder="5.000.000"
+                                                    required={formData.salaryEnabled}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="space-y-1">
+                                            <Label className="text-xs">Tanggal Gajian (1-31)</Label>
+                                            <Input
+                                                type="number"
+                                                min={1}
+                                                max={31}
+                                                className="h-9 text-sm"
+                                                value={formData.salaryDay}
+                                                onChange={e => setFormData({ ...formData, salaryDay: Math.min(31, Math.max(1, parseInt(e.target.value || '1', 10))) })}
+                                                required={formData.salaryEnabled}
+                                            />
+                                        </div>
+                                    </div>
+                                    <div className="space-y-1">
+                                        <Label className="text-xs">Keterangan Gaji (Opsional)</Label>
+                                        <Input
+                                            className="h-9 text-sm"
+                                            value={formData.salaryDescription}
+                                            onChange={e => setFormData({ ...formData, salaryDescription: e.target.value })}
+                                            placeholder="Contoh: Gaji Bulanan PT Maju"
+                                        />
+                                    </div>
+                                    <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={formData.salaryAutoCredit}
+                                            onChange={e => setFormData({ ...formData, salaryAutoCredit: e.target.checked })}
+                                            className="h-3.5 w-3.5 rounded border-gray-300 text-emerald-600"
+                                        />
+                                        <span>Catat otomatis saat tanggal gajian tiba</span>
+                                    </label>
+                                    {formData.salaryDay <= todayDate && editingWallet?.lastSalaryCreditedMonth !== currentMonthKey && (
+                                        <label className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-400 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={formData.markCurrentMonthCredited}
+                                                onChange={e => setFormData({ ...formData, markCurrentMonthCredited: e.target.checked })}
+                                                className="h-3.5 w-3.5 rounded border-gray-300 text-emerald-600"
+                                            />
+                                            <span>Tandai gaji bulan ini sudah masuk ke saldo (mulai otomatis bulan depan)</span>
+                                        </label>
+                                    )}
+                                </div>
+                            )}
+                        </div>
                         <div className="flex gap-2 pt-1">
                             <Button type="button" variant="ghost" className="flex-1" onClick={() => setIsDialogOpen(false)}>Batal</Button>
                             <Button type="submit" className="flex-1 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700">
@@ -839,6 +1388,197 @@ export default function WalletsPage() {
                             })
                         )}
                     </div>
+                </DialogContent>
+            </Dialog>
+
+            {/* Salary Configuration Modal */}
+            <Dialog open={isSalaryDialogOpen} onOpenChange={setIsSalaryDialogOpen}>
+                <DialogContent className="sm:max-w-[480px]">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <CalendarClock className="h-5 w-5 text-emerald-600" />
+                            Pengaturan Pemasukan Gajian Dompet
+                        </DialogTitle>
+                    </DialogHeader>
+                    <form onSubmit={handleSaveSalary} className="space-y-4 mt-2">
+                        <div className="space-y-1.5">
+                            <Label>Pilih Dompet Tujuan Gajian</Label>
+                            <Select value={salaryTargetWalletId} onValueChange={handleSalaryWalletChange}>
+                                <SelectTrigger><SelectValue placeholder="Pilih dompet" /></SelectTrigger>
+                                <SelectContent>
+                                    {wallets.map(w => (
+                                        <SelectItem key={w.id} value={w.id}>
+                                            {w.name} — {formatCurrency(w.balance)}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
+
+                        <label className="flex items-center gap-2.5 p-3 rounded-lg border bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={salaryForm.salaryEnabled}
+                                onChange={e => setSalaryForm({ ...salaryForm, salaryEnabled: e.target.checked })}
+                                className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+                            />
+                            <span className="text-sm font-medium">Aktifkan Pemasukan Gajian untuk Dompet Ini</span>
+                        </label>
+
+                        {salaryForm.salaryEnabled && (
+                            <div className="space-y-4">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div className="space-y-1.5">
+                                        <Label>Nominal Gaji (Rp)</Label>
+                                        <div className="relative">
+                                            <span className="absolute left-3 top-2.5 text-muted-foreground font-medium text-sm">Rp</span>
+                                            <Input
+                                                className="pl-9"
+                                                value={salaryForm.salaryAmount ? formatAmount(salaryForm.salaryAmount) : ''}
+                                                onChange={e => setSalaryForm({ ...salaryForm, salaryAmount: parseAmount(e.target.value) })}
+                                                placeholder="0"
+                                                required
+                                            />
+                                        </div>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <Label>Tanggal Gajian (1-31)</Label>
+                                        <Input
+                                            type="number"
+                                            min={1}
+                                            max={31}
+                                            value={salaryForm.salaryDay}
+                                            onChange={e => setSalaryForm({ ...salaryForm, salaryDay: Math.min(31, Math.max(1, parseInt(e.target.value || '1', 10))) })}
+                                            required
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                    <Label>Keterangan Transaksi Gaji (Opsional)</Label>
+                                    <Input
+                                        value={salaryForm.salaryDescription}
+                                        onChange={e => setSalaryForm({ ...salaryForm, salaryDescription: e.target.value })}
+                                        placeholder="Contoh: Gaji Bulanan Kantor"
+                                    />
+                                </div>
+
+                                <div className="space-y-2 p-3 rounded-lg bg-muted/40 border text-xs">
+                                    <label className="flex items-center gap-2 cursor-pointer font-medium">
+                                        <input
+                                            type="checkbox"
+                                            checked={salaryForm.salaryAutoCredit}
+                                            onChange={e => setSalaryForm({ ...salaryForm, salaryAutoCredit: e.target.checked })}
+                                            className="h-4 w-4 rounded border-gray-300 text-emerald-600"
+                                        />
+                                        <span>Catat pemasukan secara otomatis saat tanggal gajian tiba</span>
+                                    </label>
+                                    <p className="text-muted-foreground pl-6">
+                                        Saldo dompet akan bertambah otomatis dan tercatat di riwayat transaksi kategori &quot;Gaji&quot;.
+                                    </p>
+                                </div>
+
+                                {salaryForm.salaryDay <= todayDate &&
+                                    wallets.find(w => w.id === salaryTargetWalletId)?.lastSalaryCreditedMonth !== currentMonthKey && (
+                                        <label className="flex items-start gap-2.5 p-3 rounded-lg border border-amber-200 bg-amber-50/60 dark:bg-amber-950/20 text-xs text-amber-800 dark:text-amber-300 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={salaryForm.markCurrentMonthCredited}
+                                                onChange={e => setSalaryForm({ ...salaryForm, markCurrentMonthCredited: e.target.checked })}
+                                                className="h-4 w-4 rounded border-gray-300 text-emerald-600 mt-0.5"
+                                            />
+                                            <span>
+                                                Tanggal {salaryForm.salaryDay} sudah lewat di bulan ini. Centang agar gajian bulan ini dianggap sudah ada di saldo (otomatis mulai bulan depan) dan tidak terhitung ganda.
+                                            </span>
+                                        </label>
+                                    )}
+                            </div>
+                        )}
+
+                        <div className="flex gap-2 pt-1">
+                            <Button type="button" variant="ghost" className="flex-1" onClick={() => setIsSalaryDialogOpen(false)}>
+                                Batal
+                            </Button>
+                            <Button type="submit" disabled={isSavingSalary} className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white">
+                                {isSavingSalary ? 'Menyimpan...' : 'Simpan Pengaturan'}
+                            </Button>
+                        </div>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            {/* Manual Credit Salary Modal */}
+            <Dialog open={!!creditWallet} onOpenChange={(open) => { if (!open) setCreditWallet(null) }}>
+                <DialogContent className="sm:max-w-[440px]">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <Banknote className="h-5 w-5 text-emerald-600" />
+                            Catat Gajian: {creditWallet?.name}
+                        </DialogTitle>
+                    </DialogHeader>
+                    <form onSubmit={handleCreditSalarySubmit} className="space-y-4 mt-2">
+                        {creditAlreadyDoneWarning && (
+                            <div className="p-3 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 space-y-2">
+                                <p className="font-medium">
+                                    Dompet ini sudah mencatat pemasukan gajian untuk bulan ini.
+                                </p>
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                    <input
+                                        type="checkbox"
+                                        checked={creditForm.force}
+                                        onChange={e => setCreditForm({ ...creditForm, force: e.target.checked })}
+                                        className="h-3.5 w-3.5 rounded"
+                                    />
+                                    <span>Tetap catat sebagai pemasukan tambahan / bonus</span>
+                                </label>
+                            </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                            <Label>Nominal Gajian (Rp)</Label>
+                            <div className="relative">
+                                <span className="absolute left-3 top-2.5 text-muted-foreground font-medium text-sm">Rp</span>
+                                <Input
+                                    className="pl-9"
+                                    value={creditForm.amount ? formatAmount(creditForm.amount) : ''}
+                                    onChange={e => setCreditForm({ ...creditForm, amount: parseAmount(e.target.value) })}
+                                    required
+                                />
+                            </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <Label>Tanggal Masuk</Label>
+                            <Input
+                                type="date"
+                                value={creditForm.date}
+                                onChange={e => setCreditForm({ ...creditForm, date: e.target.value })}
+                                required
+                            />
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <Label>Keterangan</Label>
+                            <Input
+                                value={creditForm.description}
+                                onChange={e => setCreditForm({ ...creditForm, description: e.target.value })}
+                                placeholder="Gaji Bulanan"
+                            />
+                        </div>
+
+                        <div className="flex gap-2 pt-1">
+                            <Button type="button" variant="ghost" className="flex-1" onClick={() => setCreditWallet(null)}>
+                                Batal
+                            </Button>
+                            <Button
+                                type="submit"
+                                disabled={isCreditingSalary || (creditAlreadyDoneWarning && !creditForm.force)}
+                                className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white"
+                            >
+                                {isCreditingSalary ? 'Memproses...' : 'Catat Pemasukan'}
+                            </Button>
+                        </div>
+                    </form>
                 </DialogContent>
             </Dialog>
         </div>

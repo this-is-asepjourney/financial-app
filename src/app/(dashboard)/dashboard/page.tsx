@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { IncomeExpenseChart } from '@/components/charts/IncomeExpenseChart'
 import { CategoryBreakdown } from '@/components/charts/CategoryBreakdown'
 import { FinancialScoreGauge } from '@/components/charts/FinancialScoreGauge'
+import { MonthlyExpenseAccumulation } from '@/components/reports/MonthlyExpenseAccumulation'
 import { Progress } from '@/components/ui/progress'
 import { formatCurrency, calculatePercentage } from '@/lib/utils'
 import {
@@ -76,6 +77,7 @@ export default function DashboardPage() {
     const [totalWalletBalance, setTotalWalletBalance] = useState(0)
     const [loading, setLoading] = useState(true)
     const [isRefreshing, setIsRefreshing] = useState(false)
+    const [refreshCount, setRefreshCount] = useState(0)
 
     const fetchDashboardData = useCallback(async () => {
         if (!user?.id) {
@@ -201,6 +203,7 @@ export default function DashboardPage() {
 
     const handleRefresh = async () => {
         setIsRefreshing(true)
+        setRefreshCount(c => c + 1)
         await fetchDashboardData()
         setIsRefreshing(false)
     }
@@ -328,6 +331,9 @@ export default function DashboardPage() {
                     </CardContent>
                 </Card>
             </div>
+
+            {/* Row 1.5: Monthly Expense Accumulation (Expenses + Budgets/Bills + Debts) */}
+            <MonthlyExpenseAccumulation mode="compact" refreshKey={refreshCount} />
 
             {/* Row 2: Macro Analysis (Income vs Expense & Health Score) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
