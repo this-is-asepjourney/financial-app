@@ -1,20 +1,16 @@
 FROM node:20-alpine AS base
+RUN apk add --no-cache libc6-compat openssl
 
 # 1. Install dependencies only when needed
 FROM base AS deps
-RUN apk add --no-cache libc6-compat openssl
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-COPY prisma ./prisma/
-RUN npm ci
-RUN ./node_modules/.bin/prisma generate
+RUN npm ci --no-audit --no-fund
 
 # 2. Rebuild source code for production
-FROM base AS builder
+FROM deps AS builder
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/prisma ./prisma
 COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -37,7 +33,7 @@ ENV HOME=/tmp
 ENV NPM_CONFIG_CACHE=/tmp/.npm
 ENV NODE_OPTIONS="--max-old-space-size=512"
 
-RUN apk add --no-cache openssl tini wget
+RUN apk add --no-cache tini wget
 
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
