@@ -76,111 +76,134 @@ export async function PUT(
             where: { id },
         })
 
-        if (!oldTransaction) {
+        if (!oldTransaction || oldTransaction.userId !== userId) {
             return NextResponse.json(
                 { error: 'Transaksi tidak ditemukan' },
                 { status: 404 }
             )
         }
 
-        const { amount, type, categoryId, walletId, description, date, isRecurring, recurringType } = validation.data
+        const { amount, type, categoryId, walletId, toWalletId, description, date, isRecurring, recurringType } = validation.data
 
-        const transaction = await prisma.transaction.update({
-            where: { id },
-            data: {
-                amount,
-                type,
-                categoryId: categoryId || null,
-                walletId: walletId || null,
-                description,
-                date: new Date(date),
-                isRecurring,
-                recurringType: isRecurring ? recurringType : null,
-            },
-            include: {
-                category: {
-                    select: {
-                        id: true,
-                        name: true,
-                        icon: true,
-                        color: true,
+        const transaction = await prisma.$transaction(async (tx) => {
+            const updated = await tx.transaction.update({
+                where: { id },
+                data: {
+                    amount,
+                    type,
+                    categoryId: categoryId || null,
+                    walletId: walletId || null,
+                    toWalletId: toWalletId || null,
+                    description,
+                    date: new Date(date),
+                    isRecurring,
+                    recurringType: isRecurring ? recurringType : null,
+                },
+                include: {
+                    category: {
+                        select: {
+                            id: true,
+                            name: true,
+                            icon: true,
+                            color: true,
+                        },
                     },
-                },
-                wallet: {
-                    select: {
-                        id: true,
-                        name: true,
-                        type: true,
+                    wallet: {
+                        select: {
+                            id: true,
+                            name: true,
+                            type: true,
+                        }
                     }
-                }
-            },
-        })
-
-        // Revert old wallet balance
-        if (oldTransaction.walletId) {
-            await prisma.wallet.update({
-                where: { id: oldTransaction.walletId },
-                data: {
-                    balance: oldTransaction.type === 'income' 
-                        ? { decrement: oldTransaction.amount } 
-                        : { increment: oldTransaction.amount }
-                }
-            })
-        }
-
-        // Apply new wallet balance
-        if (walletId) {
-            await prisma.wallet.update({
-                where: { id: walletId },
-                data: {
-                    balance: type === 'income' 
-                        ? { increment: amount } 
-                        : { decrement: amount }
-                }
-            })
-        }
-
-        // Adjust budget spent
-        if (oldTransaction.type === 'expense' && oldTransaction.categoryId) {
-            const oldMonthStart = new Date(
-                oldTransaction.date.getFullYear(),
-                oldTransaction.date.getMonth(),
-                1
-            )
-            await prisma.budget.updateMany({
-                where: {
-                    userId: oldTransaction.userId,
-                    categoryId: oldTransaction.categoryId,
-                    month: oldMonthStart,
-                },
-                data: {
-                    spent: { decrement: oldTransaction.amount },
                 },
             })
-        }
 
-        if (type === 'expense' && categoryId) {
-            const newMonthStart = new Date(date.getFullYear(), date.getMonth(), 1)
-            await prisma.budget.upsert({
-                where: {
-                    userId_categoryId_month: {
+            // Revert old wallet balance(s)
+            if (oldTransaction.type === 'transfer' && oldTransaction.walletId && oldTransaction.toWalletId) {
+                await tx.wallet.update({
+                    where: { id: oldTransaction.walletId },
+                    data: { balance: { increment: oldTransaction.amount } },
+                })
+                await tx.wallet.update({
+                    where: { id: oldTransaction.toWalletId },
+                    data: { balance: { decrement: oldTransaction.amount } },
+                })
+            } else if (oldTransaction.walletId) {
+                await tx.wallet.update({
+                    where: { id: oldTransaction.walletId },
+                    data: {
+                        balance: oldTransaction.type === 'income'
+                            ? { decrement: oldTransaction.amount }
+                            : { increment: oldTransaction.amount }
+                    }
+                })
+            }
+
+            // Apply new wallet balance(s)
+            if (type === 'transfer' && walletId && toWalletId) {
+                await tx.wallet.update({
+                    where: { id: walletId },
+                    data: { balance: { decrement: amount } },
+                })
+                await tx.wallet.update({
+                    where: { id: toWalletId },
+                    data: { balance: { increment: amount } },
+                })
+            } else if (walletId) {
+                await tx.wallet.update({
+                    where: { id: walletId },
+                    data: {
+                        balance: type === 'income'
+                            ? { increment: amount }
+                            : { decrement: amount }
+                    }
+                })
+            }
+
+            // Adjust budget spent
+            if (oldTransaction.type === 'expense' && oldTransaction.categoryId) {
+                const oldMonthStart = new Date(
+                    oldTransaction.date.getFullYear(),
+                    oldTransaction.date.getMonth(),
+                    1
+                )
+                await tx.budget.updateMany({
+                    where: {
+                        userId: oldTransaction.userId,
+                        categoryId: oldTransaction.categoryId,
+                        month: oldMonthStart,
+                    },
+                    data: {
+                        spent: { decrement: oldTransaction.amount },
+                    },
+                })
+            }
+
+            if (type === 'expense' && categoryId) {
+                const newMonthStart = new Date(date.getFullYear(), date.getMonth(), 1)
+                await tx.budget.upsert({
+                    where: {
+                        userId_categoryId_month: {
+                            userId: oldTransaction.userId,
+                            categoryId,
+                            month: newMonthStart,
+                        },
+                    },
+                    create: {
                         userId: oldTransaction.userId,
                         categoryId,
                         month: newMonthStart,
+                        amount: 0,
+                        spent: amount,
                     },
-                },
-                create: {
-                    userId: oldTransaction.userId,
-                    categoryId,
-                    month: newMonthStart,
-                    amount: 0,
-                    spent: amount,
-                },
-                update: {
-                    spent: { increment: amount },
-                },
-            })
-        }
+                    update: {
+                        spent: { increment: amount },
+                    },
+                })
+            }
+
+            return updated
+        })
 
         return NextResponse.json({ transaction })
     } catch (error) {
@@ -206,46 +229,57 @@ export async function DELETE(
             where: { id },
         })
 
-        if (!transaction) {
+        if (!transaction || transaction.userId !== userId) {
             return NextResponse.json(
                 { error: 'Transaksi tidak ditemukan' },
                 { status: 404 }
             )
         }
 
-        // Adjust budget if expense
-        if (transaction.type === 'expense' && transaction.categoryId) {
-            const monthStart = new Date(
-                transaction.date.getFullYear(),
-                transaction.date.getMonth(),
-                1
-            )
-            await prisma.budget.updateMany({
-                where: {
-                    userId: transaction.userId,
-                    categoryId: transaction.categoryId,
-                    month: monthStart,
-                },
-                data: {
-                    spent: { decrement: transaction.amount },
-                },
-            })
-        }
+        await prisma.$transaction(async (tx) => {
+            // Adjust budget if expense
+            if (transaction.type === 'expense' && transaction.categoryId) {
+                const monthStart = new Date(
+                    transaction.date.getFullYear(),
+                    transaction.date.getMonth(),
+                    1
+                )
+                await tx.budget.updateMany({
+                    where: {
+                        userId: transaction.userId,
+                        categoryId: transaction.categoryId,
+                        month: monthStart,
+                    },
+                    data: {
+                        spent: { decrement: transaction.amount },
+                    },
+                })
+            }
 
-        // Revert wallet balance if exists
-        if (transaction.walletId) {
-            await prisma.wallet.update({
-                where: { id: transaction.walletId },
-                data: {
-                    balance: transaction.type === 'income' 
-                        ? { decrement: transaction.amount } 
-                        : { increment: transaction.amount }
-                }
-            })
-        }
+            // Revert wallet balance(s) if exist
+            if (transaction.type === 'transfer' && transaction.walletId && transaction.toWalletId) {
+                await tx.wallet.update({
+                    where: { id: transaction.walletId },
+                    data: { balance: { increment: transaction.amount } },
+                })
+                await tx.wallet.update({
+                    where: { id: transaction.toWalletId },
+                    data: { balance: { decrement: transaction.amount } },
+                })
+            } else if (transaction.walletId) {
+                await tx.wallet.update({
+                    where: { id: transaction.walletId },
+                    data: {
+                        balance: transaction.type === 'income'
+                            ? { decrement: transaction.amount }
+                            : { increment: transaction.amount }
+                    }
+                })
+            }
 
-        await prisma.transaction.delete({
-            where: { id },
+            await tx.transaction.delete({
+                where: { id },
+            })
         })
 
         return NextResponse.json({ success: true })

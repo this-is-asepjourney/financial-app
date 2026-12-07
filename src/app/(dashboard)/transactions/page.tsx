@@ -83,7 +83,7 @@ export default function TransactionsPage() {
     const { toast } = useToast()
     const [transactions, setTransactions] = useState<Transaction[]>([])
     const [categories, setCategories] = useState<Category[]>([])
-    const [wallets, setWallets] = useState<{ id: string, name: string, type: string }[]>([])
+    const [wallets, setWallets] = useState<{ id: string, name: string, type: string, balance?: number }[]>([])
     const [loading, setLoading] = useState(true)
     const [showForm, setShowForm] = useState(false)
     const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null)

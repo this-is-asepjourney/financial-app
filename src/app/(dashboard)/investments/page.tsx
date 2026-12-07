@@ -36,6 +36,8 @@ import {
     Building2,
     Package,
     ChevronRight,
+    ArrowDownToLine,
+    ArrowUpFromLine,
 } from 'lucide-react'
 import { formatCurrency } from '@/lib/utils'
 import { cn } from '@/lib/utils'
@@ -58,6 +60,12 @@ interface InvestmentSummary {
     count: number
 }
 
+interface WalletOption {
+    id: string
+    name: string
+    balance: number
+}
+
 const INVESTMENT_TYPES = [
     { value: 'stocks', label: 'Saham', icon: TrendingUp, color: 'text-blue-600', bg: 'bg-blue-100', gradient: 'from-blue-500 to-indigo-600' },
     { value: 'mutual_fund', label: 'Reksa Dana', icon: BarChart2, color: 'text-purple-600', bg: 'bg-purple-100', gradient: 'from-purple-500 to-violet-600' },
@@ -78,6 +86,7 @@ const EMPTY_FORM = {
     returns: '',
     startDate: new Date().toISOString().split('T')[0],
     notes: '',
+    walletId: '',
 }
 
 export default function InvestmentsPage() {
@@ -86,6 +95,7 @@ export default function InvestmentsPage() {
     const { toast } = useToast()
 
     const [investments, setInvestments] = useState<Investment[]>([])
+    const [wallets, setWallets] = useState<WalletOption[]>([])
     const [summary, setSummary] = useState<InvestmentSummary | null>(null)
     const [loading, setLoading] = useState(true)
     const [isRefreshing, setIsRefreshing] = useState(false)
@@ -95,14 +105,28 @@ export default function InvestmentsPage() {
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [form, setForm] = useState(EMPTY_FORM)
 
+    const [actionInv, setActionInv] = useState<Investment | null>(null)
+    const [actionType, setActionType] = useState<'topup' | 'liquidate'>('topup')
+    const [actionAmount, setActionAmount] = useState('')
+    const [actionWalletId, setActionWalletId] = useState('')
+    const [actionNotes, setActionNotes] = useState('')
+    const [isProcessingAction, setIsProcessingAction] = useState(false)
+
     const fetchInvestments = useCallback(async () => {
         if (!user?.id) return
         try {
-            const res = await fetch('/api/investments')
+            const [res, wRes] = await Promise.all([
+                fetch('/api/investments'),
+                fetch(`/api/wallets?userId=${user.id}`),
+            ])
             if (res.ok) {
                 const data = await res.json()
                 setInvestments(data.investments || [])
                 setSummary(data.summary)
+            }
+            if (wRes.ok) {
+                const wData = await wRes.json()
+                setWallets(wData.wallets || [])
             }
         } catch (error) {
             console.error('Error fetching investments:', error)
@@ -136,8 +160,57 @@ export default function InvestmentsPage() {
             returns: inv.returns?.toString() || '',
             startDate: new Date(inv.startDate).toISOString().split('T')[0],
             notes: inv.notes || '',
+            walletId: '',
         })
         setShowForm(true)
+    }
+
+    const openActionModal = (inv: Investment, type: 'topup' | 'liquidate') => {
+        setActionInv(inv)
+        setActionType(type)
+        setActionAmount(type === 'liquidate' ? (inv.currentValue ?? inv.amount).toString() : '')
+        setActionWalletId(wallets[0]?.id || '')
+        setActionNotes('')
+    }
+
+    const handleActionSubmit = async (e: React.FormEvent) => {
+        e.preventDefault()
+        if (!actionInv || !actionWalletId || !actionAmount) return
+        setIsProcessingAction(true)
+        try {
+            const res = await fetch(`/api/investments/${actionInv.id}/action`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    action: actionType,
+                    amount: parseFloat(actionAmount.replace(/\D/g, '')),
+                    walletId: actionWalletId,
+                    notes: actionNotes || undefined,
+                }),
+            })
+            const data = await res.json()
+            if (!res.ok) throw new Error(data.error || 'Gagal memproses')
+
+            toast({
+                title: 'Berhasil',
+                description:
+                    actionType === 'topup'
+                        ? `Top-up investasi ${actionInv.name} berhasil dicatat & saldo dompet diperbarui.`
+                        : data.fullyLiquidated
+                            ? `Investasi ${actionInv.name} berhasil dicairkan penuh ke dompet.`
+                            : `Pencairan sebagian ${actionInv.name} berhasil masuk ke dompet.`,
+            })
+            setActionInv(null)
+            fetchInvestments()
+        } catch (error: unknown) {
+            toast({
+                title: 'Error',
+                description: error instanceof Error ? error.message : 'Gagal memproses aksi investasi',
+                variant: 'destructive',
+            })
+        } finally {
+            setIsProcessingAction(false)
+        }
     }
 
     const handleSubmit = async (e: React.FormEvent) => {
@@ -151,6 +224,7 @@ export default function InvestmentsPage() {
             returns: form.returns || null,
             startDate: form.startDate,
             notes: form.notes || null,
+            walletId: !editingInvestment && form.walletId && form.walletId !== 'none' ? form.walletId : null,
         }
 
         try {
@@ -402,6 +476,26 @@ export default function InvestmentsPage() {
                                                 </span>
                                             )}
                                         </div>
+                                        <div className="grid grid-cols-2 gap-2 pt-2">
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="h-8 text-xs gap-1 border-teal-200 text-teal-700 hover:bg-teal-50"
+                                                onClick={() => openActionModal(inv, 'topup')}
+                                            >
+                                                <ArrowUpFromLine className="h-3.5 w-3.5" /> Top-Up
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="h-8 text-xs gap-1 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                                                onClick={() => openActionModal(inv, 'liquidate')}
+                                            >
+                                                <ArrowDownToLine className="h-3.5 w-3.5" /> Cairkan
+                                            </Button>
+                                        </div>
                                     </div>
                                 </CardContent>
                             </Card>
@@ -495,6 +589,23 @@ export default function InvestmentsPage() {
                                     <span className="absolute right-3 top-2.5 text-muted-foreground text-sm">%</span>
                                 </div>
                             </div>
+                            {!editingInvestment && (
+                                <div className="col-span-2 space-y-1.5">
+                                    <Label>Sumber Dana (Dompet) <span className="text-muted-foreground font-normal">– Opsional</span></Label>
+                                    <Select value={form.walletId || 'none'} onValueChange={v => setFormField('walletId', v === 'none' ? '' : v)}>
+                                        <SelectTrigger><SelectValue placeholder="Pilih dompet sumber dana..." /></SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="none">Catat tanpa memotong saldo dompet</SelectItem>
+                                            {wallets.map(w => (
+                                                <SelectItem key={w.id} value={w.id}>
+                                                    {w.name} — {formatCurrency(w.balance)}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                    <p className="text-[11px] text-muted-foreground">Jika dipilih, saldo dompet akan otomatis terpotong dan tercatat di riwayat transaksi.</p>
+                                </div>
+                            )}
                             <div className="col-span-2 space-y-1.5">
                                 <Label>Catatan <span className="text-muted-foreground font-normal">– Opsional</span></Label>
                                 <Input
@@ -512,6 +623,73 @@ export default function InvestmentsPage() {
                                 className="bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700"
                             >
                                 {isSubmitting ? 'Menyimpan...' : editingInvestment ? 'Simpan Perubahan' : 'Tambah Investasi'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            {/* Top-Up / Liquidate Investment Dialog */}
+            <Dialog open={!!actionInv} onOpenChange={(open) => { if (!open) setActionInv(null) }}>
+                <DialogContent className="sm:max-w-[440px]">
+                    <DialogHeader>
+                        <DialogTitle>
+                            {actionType === 'topup' ? `Top-Up Investasi: ${actionInv?.name}` : `Cairkan Investasi: ${actionInv?.name}`}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {actionType === 'topup'
+                                ? 'Dana akan diambil dari dompet yang dipilih untuk menambah modal investasi.'
+                                : 'Hasil pencairan akan langsung masuk ke saldo dompet tujuan.'}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={handleActionSubmit} className="space-y-4 mt-2">
+                        <div className="space-y-1.5">
+                            <Label>Nominal (Rp)</Label>
+                            <div className="relative">
+                                <span className="absolute left-3 top-2.5 text-muted-foreground text-sm">Rp</span>
+                                <Input
+                                    required
+                                    className="pl-9"
+                                    value={formatNumber(actionAmount)}
+                                    onChange={e => setActionAmount(e.target.value.replace(/\D/g, ''))}
+                                    placeholder="0"
+                                />
+                            </div>
+                            {actionType === 'liquidate' && actionInv && (
+                                <p className="text-xs text-muted-foreground">
+                                    Nilai portofolio saat ini: {formatCurrency(actionInv.currentValue ?? actionInv.amount)}
+                                </p>
+                            )}
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label>{actionType === 'topup' ? 'Sumber Dana (Dompet)' : 'Dompet Tujuan Pencairan'}</Label>
+                            <Select value={actionWalletId} onValueChange={setActionWalletId}>
+                                <SelectTrigger><SelectValue placeholder="Pilih dompet" /></SelectTrigger>
+                                <SelectContent>
+                                    {wallets.map(w => (
+                                        <SelectItem key={w.id} value={w.id}>
+                                            {w.name} — {formatCurrency(w.balance)}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label>Catatan (Opsional)</Label>
+                            <Input
+                                value={actionNotes}
+                                onChange={e => setActionNotes(e.target.value)}
+                                placeholder={actionType === 'topup' ? 'Contoh: Nabung rutin bulanan' : 'Contoh: Profit taking'}
+                            />
+                        </div>
+                        <DialogFooter>
+                            <Button type="button" variant="ghost" onClick={() => setActionInv(null)}>Batal</Button>
+                            <Button
+                                type="submit"
+                                disabled={isProcessingAction || !actionWalletId || !actionAmount}
+                                className={actionType === 'topup' ? 'bg-teal-600 hover:bg-teal-700' : 'bg-emerald-600 hover:bg-emerald-700'}
+                            >
+                                {isProcessingAction ? 'Memproses...' : actionType === 'topup' ? 'Top-Up Sekarang' : 'Cairkan ke Dompet'}
                             </Button>
                         </DialogFooter>
                     </form>

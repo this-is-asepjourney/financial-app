@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { getOrCreateCategory, syncBudgetSpentForExpense } from '@/lib/wallet-sync'
 
 export async function POST(
     request: Request,
@@ -12,6 +13,7 @@ export async function POST(
         if (!session?.user?.id) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
         }
+        const userId = session.user.id
 
         const { id } = await params
         const body = await request.json()
@@ -26,12 +28,12 @@ export async function POST(
         }
 
         const debt = await prisma.debt.findUnique({ where: { id } })
-        if (!debt || debt.userId !== session.user.id) {
+        if (!debt || debt.userId !== userId) {
             return NextResponse.json({ error: 'Utang/piutang tidak ditemukan' }, { status: 404 })
         }
 
         const wallet = await prisma.wallet.findUnique({ where: { id: walletId } })
-        if (!wallet || wallet.userId !== session.user.id) {
+        if (!wallet || wallet.userId !== userId) {
             return NextResponse.json({ error: 'Dompet tidak ditemukan' }, { status: 404 })
         }
 
@@ -41,20 +43,16 @@ export async function POST(
             return NextResponse.json({ error: 'Nominal melebihi sisa utang/piutang' }, { status: 400 })
         }
 
-        // Calculate new balances
         const newDebtBalance = debt.remainingAmount - paymentAmount
-        
         let newWalletBalance = wallet.balance
-        let transactionType = ''
+        let transactionType: 'income' | 'expense' = 'expense'
         let description = ''
 
         if (debt.debtType === 'receivable') {
-            // Cicilan Piutang: We receive money
             newWalletBalance += paymentAmount
             transactionType = 'income'
             description = `Terima Cicilan Piutang: ${debt.name}`
         } else {
-            // Cicilan Utang: We pay money
             if (wallet.balance < paymentAmount) {
                 return NextResponse.json({ error: 'Saldo dompet tidak mencukupi' }, { status: 400 })
             }
@@ -63,27 +61,42 @@ export async function POST(
             description = `Bayar Cicilan Utang: ${debt.name}`
         }
 
-        // Execute transaction
-        await prisma.$transaction([
-            prisma.debt.update({
+        const now = new Date()
+
+        await prisma.$transaction(async (tx) => {
+            await tx.debt.update({
                 where: { id },
-                data: { remainingAmount: newDebtBalance }
-            }),
-            prisma.transaction.create({
+                data: { remainingAmount: newDebtBalance },
+            })
+
+            const categoryId = await getOrCreateCategory(tx, userId, {
+                name: transactionType === 'income' ? 'Pemasukan Piutang/Utang' : 'Tagihan & Pembayaran',
+                type: transactionType,
+                color: transactionType === 'income' ? '#10B981' : '#F43F5E',
+                isDebtPayment: transactionType === 'expense',
+            })
+
+            await tx.transaction.create({
                 data: {
-                    userId: session.user.id,
+                    userId,
                     walletId: wallet.id,
+                    categoryId,
                     amount: paymentAmount,
                     type: transactionType,
                     description,
-                    date: new Date(),
-                }
-            }),
-            prisma.wallet.update({
-                where: { id: wallet.id },
-                data: { balance: newWalletBalance }
+                    date: now,
+                },
             })
-        ])
+
+            await tx.wallet.update({
+                where: { id: wallet.id },
+                data: { balance: newWalletBalance },
+            })
+
+            if (transactionType === 'expense') {
+                await syncBudgetSpentForExpense(tx, userId, categoryId, paymentAmount, now)
+            }
+        })
 
         return NextResponse.json({ success: true, newDebtBalance, newWalletBalance })
     } catch (error) {

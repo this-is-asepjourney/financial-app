@@ -26,13 +26,15 @@ export default function GoalsPage() {
     const { toast } = useToast()
     
     const [goals, setGoals] = useState<Goal[]>([])
-    const [wallets, setWallets] = useState<{ id: string, name: string, balance: number }[]>([])
+    const [wallets, setWallets] = useState<{ id: string, name: string, balance: number, purpose?: string }[]>([])
     const [loading, setLoading] = useState(true)
     
     // Add Form State
     const [showAddForm, setShowAddForm] = useState(false)
     const [formName, setFormName] = useState('')
     const [formTarget, setFormTarget] = useState('')
+    const [formInitialAmount, setFormInitialAmount] = useState('')
+    const [formInitialWalletId, setFormInitialWalletId] = useState('')
     const [formDeadline, setFormDeadline] = useState('')
     const [formPriority, setFormPriority] = useState<'high'|'medium'|'low'>('medium')
     const [isSubmitting, setIsSubmitting] = useState(false)
@@ -41,6 +43,7 @@ export default function GoalsPage() {
     const [topUpGoal, setTopUpGoal] = useState<Goal | null>(null)
     const [topUpAmount, setTopUpAmount] = useState('')
     const [topUpWalletId, setTopUpWalletId] = useState('')
+    const [topUpDestWalletId, setTopUpDestWalletId] = useState('')
     const [isToppingUp, setIsToppingUp] = useState(false)
 
     const fetchGoals = useCallback(async () => {
@@ -106,6 +109,8 @@ export default function GoalsPage() {
                     userId: user.id,
                     name: formName,
                     targetAmount: parseFloat(formTarget),
+                    currentAmount: formInitialAmount ? parseFloat(formInitialAmount) : 0,
+                    walletId: formInitialWalletId || undefined,
                     deadline: formDeadline ? new Date(formDeadline).toISOString() : null,
                     priority: formPriority
                 })
@@ -119,17 +124,21 @@ export default function GoalsPage() {
                 setShowAddForm(false)
                 setFormName('')
                 setFormTarget('')
+                setFormInitialAmount('')
+                setFormInitialWalletId('')
                 setFormDeadline('')
                 setFormPriority('medium')
                 fetchGoals()
+                fetchWallets()
             } else {
-                throw new Error("Gagal")
+                const err = await response.json().catch(() => ({}))
+                throw new Error(err.error || "Gagal")
             }
         } catch (error) {
             console.error(error)
             toast({
                 title: "Error",
-                description: "Gagal menambahkan goal.",
+                description: error instanceof Error ? error.message : "Gagal menambahkan goal.",
                 variant: "destructive"
             })
         } finally {
@@ -155,7 +164,8 @@ export default function GoalsPage() {
                     priority: topUpGoal.priority,
                     currentAmount: newAmount,
                     status: topUpGoal.status,
-                    walletId: topUpWalletId || undefined
+                    walletId: topUpWalletId || undefined,
+                    toWalletId: topUpDestWalletId || undefined,
                 })
             })
             
@@ -167,16 +177,18 @@ export default function GoalsPage() {
                 setTopUpGoal(null)
                 setTopUpAmount('')
                 setTopUpWalletId('')
+                setTopUpDestWalletId('')
                 fetchGoals()
                 fetchWallets()
             } else {
-                throw new Error("Gagal")
+                const err = await response.json().catch(() => ({}))
+                throw new Error(err.error || "Gagal")
             }
         } catch (error) {
             console.error(error)
             toast({
                 title: "Error",
-                description: "Gagal top-up goal.",
+                description: error instanceof Error ? error.message : "Gagal top-up goal.",
                 variant: "destructive"
             })
         } finally {
@@ -401,6 +413,36 @@ export default function GoalsPage() {
                             </div>
                         </div>
                         <div className="space-y-2">
+                            <label className="text-sm font-medium text-gray-700">Setoran Awal (Opsional, Rp)</label>
+                            <div className="relative">
+                                <span className="absolute left-3 top-2.5 text-muted-foreground font-medium">Rp</span>
+                                <input
+                                    type="text"
+                                    value={formInitialAmount ? Number(formInitialAmount).toLocaleString('id-ID') : ''}
+                                    onChange={(e) => setFormInitialAmount(e.target.value.replace(/\D/g, ''))}
+                                    placeholder="0"
+                                    className="w-full pl-9 pr-3 py-2 border rounded-md focus:ring-2 focus:ring-indigo-500 outline-none"
+                                />
+                            </div>
+                        </div>
+                        {Number(formInitialAmount || 0) > 0 && (
+                            <div className="space-y-2">
+                                <label className="text-sm font-medium text-gray-700">Ambil dari Dompet (Opsional)</label>
+                                <select
+                                    value={formInitialWalletId}
+                                    onChange={e => setFormInitialWalletId(e.target.value)}
+                                    className="w-full px-3 py-2 border rounded-md focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
+                                >
+                                    <option value="">Catat tanpa memotong dompet</option>
+                                    {wallets.map(w => (
+                                        <option key={w.id} value={w.id}>
+                                            {w.name} (Saldo: {formatRupiah(w.balance)})
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        )}
+                        <div className="space-y-2">
                             <label className="text-sm font-medium text-gray-700">Tenggat Waktu (Opsional)</label>
                             <input
                                 type="date"
@@ -468,20 +510,40 @@ export default function GoalsPage() {
                             </div>
                         </div>
                         <div className="space-y-2">
-                            <label className="text-sm font-medium text-gray-700">Sumber Dana</label>
+                            <label className="text-sm font-medium text-gray-700">Sumber Dana (Dompet Asal)</label>
                             <select
                                 required
                                 value={topUpWalletId}
                                 onChange={e => setTopUpWalletId(e.target.value)}
                                 className="w-full px-3 py-2 border rounded-md focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
                             >
-                                <option value="" disabled>Pilih dompet pencairan...</option>
+                                <option value="" disabled>Pilih dompet sumber dana...</option>
                                 {wallets.map(w => (
                                     <option key={w.id} value={w.id}>
                                         {w.name} (Saldo: {formatRupiah(w.balance)})
                                     </option>
                                 ))}
                             </select>
+                        </div>
+                        <div className="space-y-2">
+                            <label className="text-sm font-medium text-gray-700">Pindahkan ke Dompet Tabungan (Opsional)</label>
+                            <select
+                                value={topUpDestWalletId}
+                                onChange={e => setTopUpDestWalletId(e.target.value)}
+                                className="w-full px-3 py-2 border rounded-md focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
+                            >
+                                <option value="">Langsung catat sebagai alokasi tabungan</option>
+                                {wallets
+                                    .filter(w => w.id !== topUpWalletId)
+                                    .map(w => (
+                                        <option key={w.id} value={w.id}>
+                                            {w.name} ({w.purpose || 'dompet'}) — {formatRupiah(w.balance)}
+                                        </option>
+                                    ))}
+                            </select>
+                            <p className="text-[11px] text-muted-foreground">
+                                Jika dipilih, dana berpindah antar-dompet sehingga total saldo tetap tersinkron.
+                            </p>
                         </div>
                         <DialogFooter className="mt-6 pt-4 border-t">
                             <Button type="button" variant="ghost" onClick={() => setTopUpGoal(null)}>Batal</Button>

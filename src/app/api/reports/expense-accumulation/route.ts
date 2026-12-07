@@ -36,7 +36,11 @@ function isDebtRepaymentTx(tx: {
     category?: { isDebtPayment?: boolean | null } | null
 }): boolean {
     const desc = tx.description || ''
-    if (desc.startsWith('Bayar Cicilan Utang:') || desc.startsWith('Pelunasan Utang:')) {
+    if (
+        desc.startsWith('Bayar Cicilan Utang:') ||
+        desc.startsWith('Pelunasan Utang:') ||
+        desc.startsWith('Bayar PayLater')
+    ) {
         return true
     }
     if (tx.category?.isDebtPayment && !desc.startsWith('Piutang:')) {
@@ -331,18 +335,30 @@ export async function GET(request: Request) {
         const debtItems = activeDebts.map((d) => {
             const effectiveMonthlyPayment = Math.min(d.monthlyPayment, d.remainingAmount)
             const paidThisMonth = monthTransactions
-                .filter(
-                    (tx) =>
-                        tx.type === 'expense' &&
-                        (tx.description === `Bayar Cicilan Utang: ${d.name}` ||
-                            tx.description === `Pelunasan Utang: ${d.name}`)
-                )
+                .filter((tx) => {
+                    if (tx.type !== 'expense') return false
+                    const desc = tx.description || ''
+                    if (
+                        desc === `Bayar Cicilan Utang: ${d.name}` ||
+                        desc === `Pelunasan Utang: ${d.name}`
+                    ) {
+                        return true
+                    }
+                    if (desc.startsWith('Bayar PayLater') && desc.includes(`: ${d.name} [`)) {
+                        return true
+                    }
+                    return false
+                })
                 .reduce((s, tx) => s + tx.amount, 0)
             const remainingThisMonth = Math.max(0, effectiveMonthlyPayment - paidThisMonth)
             return {
                 id: d.id,
                 name: d.name,
                 type: d.type,
+                provider: d.provider,
+                paymentScheme: d.paymentScheme,
+                tenorMonths: d.tenorMonths,
+                paidInstallments: d.paidInstallments,
                 totalAmount: d.totalAmount,
                 remainingAmount: d.remainingAmount,
                 monthlyPayment: d.monthlyPayment,
@@ -358,6 +374,10 @@ export async function GET(request: Request) {
         const totalMonthlyDebtObligation = debtItems.reduce((s, d) => s + d.effectiveMonthlyPayment, 0)
         const totalUnpaidMonthlyDebt = debtItems.reduce((s, d) => s + d.remainingThisMonth, 0)
         const totalRemainingDebtPrincipal = debtItems.reduce((s, d) => s + d.remainingAmount, 0)
+        const paylaterItems = debtItems.filter((d) => d.type === 'paylater')
+        const paylaterCount = paylaterItems.length
+        const totalPayLaterRemaining = paylaterItems.reduce((s, d) => s + d.remainingAmount, 0)
+        const totalPayLaterMonthly = paylaterItems.reduce((s, d) => s + d.effectiveMonthlyPayment, 0)
 
         // 5. Final accumulation metrics
         const remainingObligations = totalBudgetRemaining + totalUnpaidMonthlyDebt
@@ -464,6 +484,9 @@ export async function GET(request: Request) {
                 totalMonthlyDebtObligation,
                 totalUnpaidMonthlyDebt,
                 totalRemainingDebtPrincipal,
+                paylaterCount,
+                totalPayLaterRemaining,
+                totalPayLaterMonthly,
                 remainingObligations,
                 projectedMonthlyTotal,
                 grossAccumulationTotal,

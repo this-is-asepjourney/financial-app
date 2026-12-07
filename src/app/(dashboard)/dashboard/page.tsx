@@ -61,7 +61,7 @@ interface DashboardData {
     receivablesSummary: { totalRemaining: number, count: number }
     healthScore: {
         score: number
-        status: 'excellent' | 'good' | 'fair' | 'poor'
+        status: 'excellent' | 'good' | 'fair' | 'poor' | 'critical'
         breakdown: Record<string, number>
     }
     topBudgets: any[]
@@ -114,7 +114,7 @@ export default function DashboardPage() {
                 const debts = debtsData.debts || []
                 
                 // Get active debts for list
-                const active = debts.filter((d: any) => d.status !== 'paid')
+                const active = debts.filter((d: any) => d.remainingAmount > 0)
                 topDebts = active.slice(0, 4) // top 4 active debts/receivables
                 
                 debts.forEach((d: any) => {
@@ -183,6 +183,7 @@ export default function DashboardPage() {
                         emergencyFund: health.health?.emergencyFund?.score || 0,
                         dti: health.health?.dti?.score || 0,
                         budgetAdherence: health.health?.budgetAdherence?.score || 0,
+                        liquidityCoverage: health.health?.liquidityCoverage?.score || 0,
                         investmentRatio: health.health?.investmentRatio?.score || 0,
                     },
                 },
@@ -468,8 +469,21 @@ export default function DashboardPage() {
                                                 {d.debtType === 'debt' ? <ArrowDownRight className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}
                                             </div>
                                             <div className="min-w-0 flex-1">
-                                                <p className="font-medium text-sm leading-tight truncate">{d.personName}</p>
-                                                <p className="text-[11px] text-muted-foreground">{d.debtType === 'debt' ? 'Anda berutang' : 'Berutang ke Anda'}</p>
+                                                <div className="flex items-center gap-1.5">
+                                                    <p className="font-medium text-sm leading-tight truncate">{d.name}</p>
+                                                    {d.type === 'paylater' && (
+                                                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 shrink-0">
+                                                            PayLater
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    {d.type === 'paylater'
+                                                        ? `PayLater${d.provider ? ' · ' + d.provider : ''}`
+                                                        : d.debtType === 'debt'
+                                                            ? 'Anda berutang'
+                                                            : 'Berutang ke Anda'}
+                                                </p>
                                             </div>
                                         </div>
                                         <div className="text-right shrink-0 ml-2">

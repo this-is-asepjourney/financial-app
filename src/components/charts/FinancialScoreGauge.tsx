@@ -106,9 +106,11 @@ export function FinancialScoreGauge({
                                                     ? 'Rasio Utang (DTI)'
                                                     : key === 'budgetAdherence'
                                                         ? 'Kepatuhan Anggaran'
-                                                        : key === 'investmentRatio'
-                                                            ? 'Rasio Investasi'
-                                                            : key}
+                                                        : key === 'liquidityCoverage'
+                                                            ? 'Likuiditas Dompet'
+                                                            : key === 'investmentRatio'
+                                                                ? 'Rasio Investasi'
+                                                                : key}
                                     </span>
                                     <span className="font-medium">{value}</span>
                                 </div>

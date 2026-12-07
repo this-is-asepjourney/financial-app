@@ -10,8 +10,14 @@ export async function PUT(
     try {
         const session = await getServerSession(authOptions)
         if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        const userId = session.user.id
 
         const { id } = await params
+        const existing = await prisma.investment.findUnique({ where: { id } })
+        if (!existing || existing.userId !== userId) {
+            return NextResponse.json({ error: 'Investasi tidak ditemukan' }, { status: 404 })
+        }
+
         const body = await request.json()
         const { name, type, amount, currentValue, returns, startDate, notes } = body
 
@@ -42,8 +48,14 @@ export async function DELETE(
     try {
         const session = await getServerSession(authOptions)
         if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        const userId = session.user.id
 
         const { id } = await params
+        const existing = await prisma.investment.findUnique({ where: { id } })
+        if (!existing || existing.userId !== userId) {
+            return NextResponse.json({ error: 'Investasi tidak ditemukan' }, { status: 404 })
+        }
+
         await prisma.investment.delete({ where: { id } })
 
         return NextResponse.json({ success: true })

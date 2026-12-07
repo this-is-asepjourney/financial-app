@@ -27,6 +27,7 @@ interface Wallet {
     id: string
     name: string
     type: string
+    balance?: number
 }
 
 interface TransactionFormProps {
@@ -66,6 +67,8 @@ export function TransactionForm({
         (cat) => cat.type === transactionType
     )
 
+    const defaultWalletId = (transaction as { walletId?: string | null })?.walletId ?? (transaction ? undefined : wallets[0]?.id)
+
     const {
         register,
         handleSubmit,
@@ -73,12 +76,13 @@ export function TransactionForm({
         watch,
         formState: { errors },
     } = useForm<TransactionInput>({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         resolver: zodResolver(transactionSchema) as any,
         defaultValues: {
             amount: transaction?.amount || 0,
             type: (transaction?.type === 'income' || transaction?.type === 'expense') ? transaction.type : 'expense',
             categoryId: transaction?.categoryId || undefined,
-            walletId: (transaction as any)?.walletId || undefined,
+            walletId: defaultWalletId || undefined,
             description: transaction?.description || '',
             date: transaction ? new Date(transaction.date) : new Date(),
             isRecurring: transaction?.isRecurring ?? false,
@@ -189,19 +193,22 @@ export function TransactionForm({
 
             {/* Wallet */}
             <div>
-                <label className="text-sm font-medium mb-1 block">Dompet (Sumber Dana)</label>
+                <label className="text-sm font-medium mb-1 block">Dompet (Sumber / Tujuan Dana)</label>
                 <Select
                     onValueChange={(value) => setValue('walletId', value === 'none' ? undefined : value)}
-                    defaultValue={(transaction as any)?.walletId || undefined}
+                    defaultValue={defaultWalletId || 'none'}
                 >
                     <SelectTrigger>
-                        <SelectValue placeholder="Pilih dompet (Opsional)" />
+                        <SelectValue placeholder="Pilih dompet" />
                     </SelectTrigger>
                     <SelectContent>
                         <SelectItem value="none">Tanpa Dompet / Global</SelectItem>
                         {wallets.map((wallet) => (
                             <SelectItem key={wallet.id} value={wallet.id}>
                                 {wallet.name}
+                                {wallet.balance !== undefined
+                                    ? ` (Saldo: Rp${wallet.balance.toLocaleString('id-ID')})`
+                                    : ''}
                             </SelectItem>
                         ))}
                     </SelectContent>
